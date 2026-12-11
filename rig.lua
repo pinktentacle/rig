@@ -43,6 +43,17 @@ engine.name = "Rig"
 
 local model = include("lib/model")
 local musicutil = require("musicutil")
+local Splash = include("lib/splash")
+local splash_t0 = nil      -- the opening plays until splash_t0 + Splash.DUR, or a key
+local swallowed = {}       -- grid keys whose press skipped the opening: their release too
+
+local function splashing()
+  return splash_t0 ~= nil and util.time() < splash_t0 + Splash.DUR
+end
+local function skip_splash()
+  if splashing() then splash_t0 = nil; return true end
+  return false
+end
 
 local DATA = _path.data .. "rig/"
 local MACHINES = model.MACHINES
@@ -1108,6 +1119,25 @@ end
 
 local function gridRedraw()
   g:all(0)
+  if splashing() then
+    -- the opening: a playhead's soft trail over the steps, the bottom row
+    -- lighting up key by key, all fading out
+    local t = util.time() - splash_t0
+    local fade = util.clamp(Splash.DUR - t, 0, 1)
+    local head = (t / 0.07) % 16
+    for x = 1, 16 do
+      local trail = math.exp(-((head - (x - 1)) % 16) / 2.5)
+      for y = 1, 7 do
+        local w = 0.5 + 0.5 * math.sin(x * 0.9 + y * 1.3 + t * 2)
+        g:led(x, y, math.floor((1 + 5 * trail) * w * fade + 0.5))
+      end
+      if t > 0.3 + x * 0.06 then
+        g:led(x, 8, math.floor((x <= 4 and 6 or (x <= 8 and 4 or 3)) * fade + 0.5))
+      end
+    end
+    g:refresh()
+    return
+  end
   if songView then drawSong()
   elseif MACHINES[sel].kind == "303" then draw303()
   else drawDrums() end
@@ -1288,6 +1318,11 @@ end
 -- a step's key acts when let go, unless a knob was turned while it was held
 -- (a lock)
 g.key = function(x, y, z)
+  -- a press that skips the opening does nothing else, nor its release (a
+  -- step or a pattern key acts when let go)
+  local sk = x + 16 * y
+  if z == 1 and skip_splash() then swallowed[sk] = true; return end
+  if z == 0 and swallowed[sk] then swallowed[sk] = nil; return end
   if y == 8 then
     bottomKey(x, z)
     return
@@ -1731,6 +1766,11 @@ function redraw()
   screen.font_face(1)
   screen.font_size(8)
   screen.line_width(1)
+  if splashing() then
+    Splash.draw(util.time() - splash_t0)
+    screen.update()
+    return
+  end
   header()
   if menu then
     drawMenu()
@@ -1755,6 +1795,7 @@ end
 -- the controls
 
 function enc(n, d)
+  if skip_splash() then return end
   if menu then
     menuEnc(n, d)
     return
@@ -1773,7 +1814,9 @@ function enc(n, d)
 end
 
 function key(n, z)
+  -- keys act on the press only: one that skips the opening does nothing else
   if z == 0 then return end
+  if n > 1 and skip_splash() then return end
   if n == 2 then
     if playing then stop() else start() end
   elseif n == 3 then
@@ -1979,6 +2022,7 @@ local function save()
 end
 
 function init()
+  splash_t0 = util.time()
   pats = model.load(DATA .. "patterns.data") or model.demo()
   song = model.loadSong(DATA .. "song.data") or model.emptySong()
   coversRebuild()
@@ -2034,7 +2078,8 @@ function init()
       sendTempo()
       if saveAt and util.time() > saveAt then save() end
       gridRedraw()
-      if frame % 2 == 0 then redraw() end
+      -- every frame while the opening plays, for its motion
+      if frame % 2 == 0 or splashing() then redraw() end
       controllersRedraw()
     end
   end)
